@@ -9,6 +9,8 @@ import (
 
 	"github.com/m-mizutani/masq"
 	"github.com/souvik-13/utils/logger/v3/constants"
+	"github.com/souvik-13/utils/logger/v3/zaphandler"
+	"go.uber.org/zap"
 )
 
 type contextKey struct{}
@@ -24,73 +26,101 @@ type Logger struct {
 type Option func(*Config)
 
 type Config struct {
-	Kind            Kind
 	Level           slog.Level
 	AddSource       bool
 	AddStackTraceAt slog.Level
 	CallerSkipCount int
 	MaskOptions     []masq.Option
 	Output          string
+	Encoder         Encoder
+	Name            string
 
-	// unediteble fields
-
-	// output file or os.Stdout
-	output io.Writer
+	output     io.Writer
+	outputFile *os.File
+	atomicLevel zap.AtomicLevel
 }
 
-func New(opts ...Option) *Logger {
+func (cfg *Config) clone() *Config {
+	nc := *cfg
+	nc.MaskOptions = append([]masq.Option(nil), cfg.MaskOptions...)
+	nc.atomicLevel = zap.NewAtomicLevelAt(cfg.atomicLevel.Level())
+	nc.outputFile = nil
+	return &nc
+}
+
+func defaultConfig() *Config {
 	cfg := &Config{
-		Kind:            KindZap,
 		Level:           slog.LevelInfo,
 		AddSource:       true,
 		AddStackTraceAt: slog.LevelError,
 		CallerSkipCount: 1,
 		MaskOptions:     make([]masq.Option, 0, len(constants.PIIFieldKeys)),
-		Output:          "",
+		Encoder:         EncoderJSON,
 		output:          os.Stdout,
 	}
+	cfg.atomicLevel = zap.NewAtomicLevelAt(zaphandler.SlogLevelToZap(cfg.Level))
 
 	for _, key := range constants.PIIFieldKeys {
 		cfg.MaskOptions = append(cfg.MaskOptions, masq.WithFieldPrefix(key))
 	}
 
-	// cfg.MaskOptions = append(cfg.MaskOptions, masq.WithCustomTagKey(), masq.WithTag(), masq.WithRedactMessage())
+	return cfg
+}
+
+func New(opts ...Option) (*Logger, error) {
+	cfg := defaultConfig()
 
 	for _, opt := range opts {
 		opt(cfg)
 	}
 
-	if cfg.Output != "" {
-		file, err := os.OpenFile(cfg.Output, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0666)
-		if err != nil {
-			panic(fmt.Sprintf("failed to open output file: %v", err)) // Or handle error appropriately
-		}
-		cfg.output = file
+	cfg.atomicLevel.SetLevel(zaphandler.SlogLevelToZap(cfg.Level))
+
+	if err := cfg.resolveOutput(); err != nil {
+		return nil, err
 	}
 
-	masqr := masq.New(
-		cfg.MaskOptions...,
-	)
-
-	var handler slog.Handler
-
-	switch cfg.Kind {
-	default:
-		handler = newZapSlogHandler(cfg, masqr)
-	}
-
+	handler := buildHandler(cfg)
 	slogger := slog.New(handler)
 
 	return &Logger{
-		slogger,
-		cfg,
-	}
+		Logger: slogger,
+		cfg:    cfg,
+	}, nil
 }
 
-func WithKind(kind Kind) Option {
-	return func(cfg *Config) {
-		cfg.Kind = kind
+// MustNew constructs a Logger and panics on error.
+func MustNew(opts ...Option) *Logger {
+	l, err := New(opts...)
+	if err != nil {
+		panic(err)
 	}
+	return l
+}
+
+func buildHandler(cfg *Config) slog.Handler {
+	masqr := masq.New(cfg.MaskOptions...)
+	return newZapSlogHandler(cfg, masqr)
+}
+
+func (cfg *Config) resolveOutput() error {
+	if cfg.output != nil && cfg.output != os.Stdout && cfg.Output == "" {
+		return nil
+	}
+	if cfg.Output == "" {
+		if cfg.output == nil {
+			cfg.output = os.Stdout
+		}
+		return nil
+	}
+
+	file, err := os.OpenFile(cfg.Output, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o666)
+	if err != nil {
+		return fmt.Errorf("open output file: %w", err)
+	}
+	cfg.output = file
+	cfg.outputFile = file
+	return nil
 }
 
 func WithLevel(level slog.Level) Option {
@@ -137,6 +167,26 @@ func WithOutfile(outfile string) Option {
 	}
 }
 
+func WithWriter(w io.Writer) Option {
+	return func(cfg *Config) {
+		cfg.output = w
+		cfg.Output = ""
+		cfg.outputFile = nil
+	}
+}
+
+func WithEncoder(enc Encoder) Option {
+	return func(cfg *Config) {
+		cfg.Encoder = enc
+	}
+}
+
+func WithName(name string) Option {
+	return func(cfg *Config) {
+		cfg.Name = name
+	}
+}
+
 func ToContext(ctx context.Context, logger *Logger) context.Context {
 	return context.WithValue(ctx, LoggerCtxKey, logger)
 }
@@ -149,37 +199,61 @@ func FromContext(ctx context.Context) (*Logger, error) {
 	return logger, nil
 }
 
-// func (l *Logger) Error(msg string, err error) {
-// 	l.Logger.Error(msg, slog.Any("error", err))
-// }
-
 func (l *Logger) With(args ...any) *Logger {
 	if len(args) == 0 {
 		return l
 	}
 
-	lc := l.Clone()
-	lc.Logger = l.Logger.With(args...)
-
-	return lc
+	return &Logger{
+		Logger: l.Logger.With(args...),
+		cfg:    l.cfg,
+	}
 }
 
 func (l *Logger) Clone() *Logger {
 	clone := *l
+	clone.cfg = l.cfg.clone()
+	clone.Logger = slog.New(buildHandler(clone.cfg))
 	return &clone
 }
 
-func (l *Logger) WithOutputFile(file string) *Logger {
-	// Clone the logger and create a new handler with the new output file
+func (l *Logger) WithOutputFile(file string) (*Logger, error) {
 	clone := l.Clone()
+	newCfg := clone.cfg
+
 	if file != "" {
-		f, err := os.OpenFile(file, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0666)
+		f, err := os.OpenFile(file, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o666)
 		if err != nil {
-			panic(fmt.Sprintf("failed to open output file: %v", err)) // Or handle error appropriately
+			return nil, fmt.Errorf("open output file: %w", err)
 		}
-		l.cfg.output = f
+		newCfg.output = f
+		newCfg.outputFile = f
+		newCfg.Output = file
 	}
-	// Assuming newZapSlogHandler can be called again with new output
-	clone.Logger = slog.New(newZapSlogHandler(l.cfg, masq.New(l.cfg.MaskOptions...)))
-	return clone
+
+	clone.Logger = slog.New(buildHandler(newCfg))
+	return clone, nil
+}
+
+func (l *Logger) SetLevel(level slog.Level) {
+	l.cfg.Level = level
+	l.cfg.atomicLevel.SetLevel(zaphandler.SlogLevelToZap(level))
+}
+
+func (l *Logger) Level() slog.Level {
+	return l.cfg.Level
+}
+
+func (l *Logger) Sync() error {
+	if syncer, ok := l.cfg.output.(interface{ Sync() error }); ok {
+		return syncer.Sync()
+	}
+	return nil
+}
+
+func (l *Logger) Close() error {
+	if l.cfg.outputFile != nil {
+		return l.cfg.outputFile.Close()
+	}
+	return nil
 }

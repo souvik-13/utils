@@ -2,14 +2,14 @@ package main
 
 import (
 	"context"
+	"log"
 
 	"github.com/souvik-13/utils/logger/v3/example/logger"
 )
 
-var lgr = logger.InitLogger(logger.Config{})
+var lgr = logger.MustInitLogger(logger.Config{})
 
 func main() {
-
 	lgr.Info("Logger initialized successfully")
 
 	ctx := context.Background()
@@ -21,11 +21,10 @@ func main() {
 }
 
 func foo() {
-	log := lgr.WithOutputFile("test.log")
-	log.Info("This is an info message from foo")
-	log.Debug("This is a debug message from foo")
-}
-
-func bar() {
-
+	logFile, err := lgr.WithOutputFile("test.log")
+	if err != nil {
+		log.Fatalf("failed to create file logger: %v", err)
+	}
+	logFile.Info("This is an info message from foo")
+	logFile.Debug("This is a debug message from foo")
 }
