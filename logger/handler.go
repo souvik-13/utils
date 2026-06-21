@@ -8,16 +8,28 @@ import (
 )
 
 func (cfg *Config) zapEncoderConfig() zapcore.EncoderConfig {
-	return zapcore.EncoderConfig{
+	encCfg := zapcore.EncoderConfig{
 		MessageKey:    "message",
 		LevelKey:      "level",
 		TimeKey:       "time",
 		CallerKey:     "caller",
 		StacktraceKey: "stacktrace",
-		EncodeLevel:   zapcore.LowercaseLevelEncoder,
 		EncodeTime:    zapcore.ISO8601TimeEncoder,
 		EncodeCaller:  zapcore.ShortCallerEncoder,
 	}
+
+	switch cfg.Encoder {
+	case EncoderConsole:
+		if cfg.ConsoleColor {
+			encCfg.EncodeLevel = zapcore.CapitalColorLevelEncoder
+		} else {
+			encCfg.EncodeLevel = zapcore.CapitalLevelEncoder
+		}
+	default:
+		encCfg.EncodeLevel = zapcore.LowercaseLevelEncoder
+	}
+
+	return encCfg
 }
 
 func (cfg *Config) zapEncoder() zapcore.Encoder {

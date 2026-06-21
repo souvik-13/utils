@@ -33,6 +33,7 @@ type Config struct {
 	MaskOptions     []masq.Option
 	Output          string
 	Encoder         Encoder
+	ConsoleColor    bool
 	Name            string
 
 	output     io.Writer
@@ -178,6 +179,14 @@ func WithWriter(w io.Writer) Option {
 func WithEncoder(enc Encoder) Option {
 	return func(cfg *Config) {
 		cfg.Encoder = enc
+	}
+}
+
+// WithConsoleColor enables ANSI color on log levels when using EncoderConsole.
+// It has no effect on EncoderJSON.
+func WithConsoleColor(enabled bool) Option {
+	return func(cfg *Config) {
+		cfg.ConsoleColor = enabled
 	}
 }
 

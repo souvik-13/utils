@@ -68,6 +68,49 @@ func TestSetLevel(t *testing.T) {
 	}
 }
 
+func TestConsoleColor(t *testing.T) {
+	buf := &bytes.Buffer{}
+	l, err := logger.New(
+		logger.WithWriter(buf),
+		logger.WithEncoder(logger.EncoderConsole),
+		logger.WithConsoleColor(true),
+		logger.WithLevel(slog.LevelInfo),
+	)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	l.Info("hello")
+
+	out := buf.String()
+	if !strings.Contains(out, "hello") {
+		t.Fatalf("output = %q", out)
+	}
+	if !strings.Contains(out, "\x1b[") {
+		t.Fatalf("expected ANSI color codes in console output: %q", out)
+	}
+}
+
+func TestConsoleColorIgnoredForJSON(t *testing.T) {
+	buf := &bytes.Buffer{}
+	l, err := logger.New(
+		logger.WithWriter(buf),
+		logger.WithEncoder(logger.EncoderJSON),
+		logger.WithConsoleColor(true),
+		logger.WithLevel(slog.LevelInfo),
+	)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	l.Info("hello")
+
+	out := buf.String()
+	if strings.Contains(out, "\x1b[") {
+		t.Fatalf("JSON output should not contain ANSI codes: %q", out)
+	}
+}
+
 func TestCloneConfigIsolation(t *testing.T) {
 	buf := &bytes.Buffer{}
 	l, err := logger.New(
